@@ -81,6 +81,8 @@ async def main(app: Client) -> dict[str, Optional[str]]:
             # The command may have been delivered and answered despite the error
             if waiting.pop(name, None) is None:
                 results[name] = None
+            else:
+                results.pop(name, None)
         except RPCError as e:
             print(f'There was a problem communicating with {name}:', e)
             waiting.pop(name, None)

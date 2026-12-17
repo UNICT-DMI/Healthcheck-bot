@@ -90,6 +90,12 @@ async def test_same_bot_with_two_commands(mocker: MockerFixture) -> None:
     assert results == {'One': None}
 
 
+async def test_same_bot_with_an_error_on_the_second_command(mocker: MockerFixture) -> None:
+    mocker.patch.object(tg, 'config_map', {'bots_to_check': [bot('Dead'), bot('Dead')]})
+    app = SimpleNamespace(send_message=mocker.AsyncMock(side_effect=[None, FloodWait(60)]))
+    assert await tg.main(app) == {}
+
+
 async def test_incomplete_bot_is_skipped(mocker: MockerFixture) -> None:
     results, _ = await check(mocker, {}, [{'command': '/start'}])
     assert results == {}
