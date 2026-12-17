@@ -35,14 +35,33 @@ bots_to_check:
     expected_response: "Hello, I'm the Webpage Bot!"
 ```
 
-### Run it every 5 minutes using crontab
+### When a message is sent
+- A service is given as down only when 3 checks in a row fail, 20 seconds apart
+- A bot is given as down when the expected response does not arrive within 5 minutes, because a bot that is busy with another job answers late. The wait ends as soon as every bot has answered
+- The failed checks are ignored when Telegram cannot be reached either, since the problem is in the machine that runs the checks
+- The message contains the reason, and it is sent once when the service goes down and once when it comes back, with the duration of the outage
+
+The ongoing outages are saved in `data/state.json`. When the bot runs in a container, mount the `data` directory (`--volume /path/to/data:/healthcheckbot/data`), otherwise every run starts from scratch: an outage is announced again by each run, and its end is never announced.
+
+These optional settings can be added to `settings.yaml`:
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `check_attempts` | `3` | Failed checks in a row before a service is given as down |
+| `retry_delay` | `20` | Seconds between these checks |
+| `http_timeout` | `15` | Seconds to wait for a web page |
+| `bot_timeout` | `300` | Seconds to wait for the responses of the Telegram bots |
+| `state_file` | `data/state.json` | Where the ongoing outages are saved |
+
+### Run it every 10 minutes using crontab
+A run lasts up to 7 minutes when something is down, keep the interval longer than that.
 - Open crontab using:
 ```bash
 $ crontab -e
 ```
 - Add the following line
 ```bash
-*/5 * * * * cd /path/to/Healthcheck-bot/ && python3 src/main.py > checks.log 2> errors.log    
+*/10 * * * * cd /path/to/Healthcheck-bot/ && python3 __init__.py > checks.log 2> errors.log    
 ```
 
 ## Write Unit Tests

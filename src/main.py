@@ -1,14 +1,18 @@
 #!/usr/bin/python3
 
-from httpx import AsyncClient, codes # Yes, we could use requests but httpx supports async tasks and HTTP/2!
+from httpx import AsyncClient, HTTPError, TimeoutException, codes # Yes, we could use requests but httpx supports async tasks and HTTP/2!
+from .state import load_state, save_state
 from .telegram_checker import bot_checker
-from asyncio import run
+from asyncio import TimeoutError as AsyncTimeoutError, gather, run, sleep, to_thread, wait_for
 import platform    # For getting the operating system name
 import subprocess  # For executing a shell command
+from typing import Any, Optional
 from urllib import parse
-from time import sleep
+from time import time
 from json import load
 import yaml
+
+TELEGRAM_API = 'https://api.telegram.org'
 
 #try to open settings.yaml otherwise use settings.yaml.dist as config file
 try:
@@ -24,29 +28,34 @@ def get_token() -> str:
 def get_users() -> list[str]:
     return config_map['chat_ids']
 
+def get_setting(name: str, default: Any) -> Any:
+    value = config_map.get(name)
+    return default if value is None else value
 
-async def check_ok(url: str) -> bool:
-    async with AsyncClient(http2=True, follow_redirects=True) as client:
-        try:
-            r = await client.get(url)
-            return codes.is_success(r.status_code)
-        except:
-            return codes.is_success(404)
-  
-def check_ping(host: str) -> bool:
+
+# The checks return the reason of the failure, or None when the service is up
+
+async def check_get(url: str) -> Optional[str]:
+    timeout = get_setting('http_timeout', 15)
+    try:
+        async with AsyncClient(http2=True, follow_redirects=True, timeout=timeout) as client:
+            r = await wait_for(client.get(url), timeout)
+    except (TimeoutException, AsyncTimeoutError):
+        return f'no answer within {timeout} seconds'
+    except Exception as e:
+        return f'{type(e).__name__} {e}'.strip()
+
+    return None if codes.is_success(r.status_code) else f'HTTP status {r.status_code}'
+
+
+def check_ping(host: str) -> Optional[str]:
     param = '-n' if platform.system().lower() == 'windows' else '-c'
     command = ['ping', param, '1', host]
 
-    return subprocess.call(command) == 0
-
-
-async def make_request_to_telegram(service_name: str, method_used: str, chat_id: str) -> list:
-    message = f'⚠️ The service {service_name} contacted via {method_used} results offline!'
-    url = f'https://api.telegram.org/bot{get_token()}/sendMessage?chat_id={chat_id}&text={message}'
-
-    async with AsyncClient(http2=True) as client:
-        res = await client.post(url)
-        return res.json()
+    try:
+        return None if subprocess.call(command, timeout=10) == 0 else 'no answer to ping'
+    except subprocess.TimeoutExpired:
+        return 'no answer to ping within 10 seconds'
 
 
 def obtain_hostname(url: str) -> str:
@@ -54,47 +63,144 @@ def obtain_hostname(url: str) -> str:
     return url_obj.netloc.replace('www.', '')
 
 
-def handle_urls(url: str, method: str) -> None:
+async def check_service(url: str, method: str) -> Optional[str]:
     match method:
         case 'get':
-            check_result = run(check_ok(url))
+            return await check_get(url)
         case 'ping':
-            hostname = obtain_hostname(url)
-            check_result = check_ping(hostname)
-    
-    if not check_result:
-        handle_communication(url, method)
-    else:
-        print(f'✅ Execution of {method} with address {url} succeeded')
+            return await to_thread(check_ping, obtain_hostname(url))
+        case _:
+            raise ValueError(f'Unknown method {method} in urls.json')
 
 
-def handle_communication(url: str, method: str) -> None:
-    obtained_ids = get_users()
-
-    for _ in range(5):
-        if obtained_ids == []:
-            return
-
-        for id in obtained_ids:
-            tg_res = run(make_request_to_telegram(url, method, id))
-
-            if tg_res['ok']:
-                print(f'Message sent successfully to {id}')
-                obtained_ids.remove(id)
-            elif tg_res['error_code'] == 429:
-                sleep(30)
-                print('Error 429, aka too many requests')
+async def is_online() -> bool:
+    try:
+        async with AsyncClient(timeout=10) as client:
+            await client.get(TELEGRAM_API)
+        return True
+    except HTTPError as e:
+        print(f'Telegram cannot be reached: {type(e).__name__}')
+        return False
 
 
-def main() -> None:
+async def check_services(services: list[tuple[str, str]]) -> dict:
+    """Checks every (url, method), and checks again the ones that fail before giving them as down"""
+    results = {}
+    pending = services
+
+    for attempt in range(max(1, get_setting('check_attempts', 3))):
+        if attempt > 0:
+            await sleep(get_setting('retry_delay', 20))
+
+        reasons = await gather(*(check_service(*service) for service in pending))
+        results.update(zip(pending, reasons))
+
+        for (url, method), reason in zip(pending, reasons):
+            if reason is None:
+                print(f'✅ Execution of {method} with address {url} succeeded')
+            else:
+                print(f'❌ Execution of {method} with address {url} failed: {reason}')
+
+        pending = [service for service in pending if results[service] is not None]
+        if not pending:
+            break
+
+    return results
+
+
+async def make_request_to_telegram(message: str, chat_id: str) -> dict:
+    url = f'{TELEGRAM_API}/bot{get_token()}/sendMessage'
+
+    async with AsyncClient(http2=True) as client:
+        res = await client.post(url, json={'chat_id': chat_id, 'text': message})
+        return res.json()
+
+
+async def send_message(message: str, chat_id: str) -> bool:
+    for attempt in range(3):
+        if attempt > 0:
+            await sleep(wait)
+
+        wait = 5
+        try:
+            tg_res = await make_request_to_telegram(message, chat_id)
+        except (HTTPError, ValueError) as e:
+            print(f'Could not send the message to {chat_id}: {type(e).__name__}')
+            continue
+
+        if tg_res['ok']:
+            print(f'Message sent successfully to {chat_id}')
+            return True
+
+        print(f'Telegram refused the message to {chat_id}: {tg_res.get("description")}')
+        if tg_res.get('error_code') == 429:
+            wait = min(tg_res.get('parameters', {}).get('retry_after', 30), 60)
+        elif tg_res.get('error_code', 0) < 500:
+            return False
+
+    return False
+
+
+async def notify_users(message: str) -> bool:
+    """Returns whether the message reached at least one user"""
+    return any([await send_message(message, chat_id) for chat_id in get_users()])
+
+
+def format_duration(seconds: float) -> str:
+    minutes = max(1, round(seconds / 60))
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = [f'{value}{unit}' for value, unit in ((days, 'd'), (hours, 'h'), (minutes, 'm')) if value]
+    return ' '.join(parts)
+
+
+async def handle_results(results: dict, state: dict, checked_at: float) -> None:
+    """Sends a message for every service that went down or came back since the previous run"""
+    if any(results.values()) and not await is_online():
+        print('This machine is offline, the failed checks are ignored')
+        results = {service: reason for service, reason in results.items() if reason is None}
+
+    for (service, method), reason in results.items():
+        key = f'{method} {service}'
+        outage = state.get(key)
+
+        if reason is not None:
+            if outage is None:
+                outage = state[key] = {'since': checked_at, 'notified': False}
+            if not outage['notified']:
+                outage['notified'] = await notify_users(
+                    f'⚠️ The service {service} contacted via {method} results offline!\nReason: {reason}')
+        elif outage is not None:
+            duration = format_duration(time() - outage['since'])
+            if not outage['notified'] or await notify_users(
+                    f'✅ The service {service} contacted via {method} is back online after {duration}'):
+                del state[key]
+
+        save_state(get_setting('state_file', 'data/state.json'), state)
+
+
+async def run_checks() -> None:
     with open('src/urls.json', 'r') as f:
         urls_list = load(f)
 
-    for method, urls in urls_list.items():
-        for url in urls:
-            handle_urls(url, method)
-    
-    run(bot_checker(config_map))
+    services = [(url, method) for method, urls in urls_list.items() for url in urls]
+    bots = [(f'@{bot["username"]}', 'Telegram') for bot in config_map.get('bots_to_check') or [] if 'username' in bot]
+
+    # A service removed from the settings must not be announced as back if it is added again later
+    known_keys = {f'{method} {service}' for service, method in services + bots}
+    state = load_state(get_setting('state_file', 'data/state.json'))
+    state = {key: outage for key, outage in state.items() if key in known_keys}
+
+    checked_at = time()
+    await handle_results(await check_services(services), state, checked_at)
+
+    checked_at = time()
+    bot_results = await bot_checker(config_map)
+    await handle_results({(f'@{name}', 'Telegram'): reason for name, reason in bot_results.items()}, state, checked_at)
+
+
+def main() -> None:
+    run(run_checks())
 
 
 def init() -> None:
