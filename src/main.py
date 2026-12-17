@@ -154,11 +154,17 @@ def format_duration(seconds: float) -> str:
     return ' '.join(parts)
 
 
-async def handle_results(results: dict, state: dict, checked_at: float) -> None:
+async def handle_results(results: dict, known_services: list[tuple[str, str]], checked_at: float) -> None:
     """Sends a message for every service that went down or came back since the previous run"""
     if any(results.values()) and not await is_online():
         print('This machine is offline, the failed checks are ignored')
         results = {service: reason for service, reason in results.items() if reason is None}
+
+    # Loaded only now because another run can have changed it during the checks, which last minutes
+    state_file = get_setting('state_file', 'data/state.json')
+    # A service removed from the settings must not be announced as back if it is added again later
+    known_keys = {f'{method} {service}' for service, method in known_services}
+    state = {key: outage for key, outage in load_state(state_file).items() if key in known_keys}
 
     for (service, method), reason in results.items():
         key = f'{method} {service}'
@@ -176,7 +182,7 @@ async def handle_results(results: dict, state: dict, checked_at: float) -> None:
                     f'✅ The service {service} contacted via {method} is back online after {duration}'):
                 del state[key]
 
-        save_state(get_setting('state_file', 'data/state.json'), state)
+        save_state(state_file, state)
 
 
 async def run_checks() -> None:
@@ -186,17 +192,12 @@ async def run_checks() -> None:
     services = [(url, method) for method, urls in urls_list.items() for url in urls]
     bots = [(f'@{bot["username"]}', 'Telegram') for bot in config_map.get('bots_to_check') or [] if 'username' in bot]
 
-    # A service removed from the settings must not be announced as back if it is added again later
-    known_keys = {f'{method} {service}' for service, method in services + bots}
-    state = load_state(get_setting('state_file', 'data/state.json'))
-    state = {key: outage for key, outage in state.items() if key in known_keys}
-
     checked_at = time()
-    await handle_results(await check_services(services), state, checked_at)
+    await handle_results(await check_services(services), services + bots, checked_at)
 
     checked_at = time()
     bot_results = await bot_checker(config_map)
-    await handle_results({(f'@{name}', 'Telegram'): reason for name, reason in bot_results.items()}, state, checked_at)
+    await handle_results({(f'@{name}', 'Telegram'): reason for name, reason in bot_results.items()}, services + bots, checked_at)
 
 
 def main() -> None:

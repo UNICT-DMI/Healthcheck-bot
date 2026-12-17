@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from pyrogram.errors import FloodWait, UsernameNotOccupied
+from pyrogram.errors import FloodWait, InternalServerError, PeerFlood, UsernameNotOccupied
 from pytest_mock import MockerFixture
 
 import src.telegram_checker as tg
@@ -69,9 +69,25 @@ async def test_username_case_is_ignored(mocker: MockerFixture) -> None:
 
 
 async def test_errors_while_sending(mocker: MockerFixture) -> None:
-    responses = {'Missing': UsernameNotOccupied(), 'Limited': FloodWait(60), 'Offline': TimeoutError()}
-    results, _ = await check(mocker, responses, [bot('Missing'), bot('Limited'), bot('Offline')])
+    responses = {'Missing': UsernameNotOccupied(), 'Limited': FloodWait(60), 'Spam': PeerFlood(),
+                 'Telegram': InternalServerError(), 'Offline': TimeoutError()}
+    results, _ = await check(mocker, responses, [bot(name) for name in responses])
     assert results == {'Missing': 'the command could not be sent, UsernameNotOccupied'}
+
+
+async def test_answer_received_before_a_sending_error(mocker: MockerFixture) -> None:
+    async def send_message(chat_id: str, text: str) -> None:
+        await tg.check_welcome(None, SimpleNamespace(from_user=SimpleNamespace(username=chat_id), text='Hello!'))
+        raise TimeoutError()
+
+    mocker.patch.object(tg, 'config_map', {'bots_to_check': [bot('One')]})
+    assert await tg.main(SimpleNamespace(send_message=send_message)) == {'One': None}
+
+
+async def test_same_bot_with_two_commands(mocker: MockerFixture) -> None:
+    bots = [bot('One'), {'username': 'One', 'command': '/help', 'expected_response': 'Help'}]
+    results, _ = await check(mocker, {'One': (1, 'Help!')}, bots)
+    assert results == {'One': None}
 
 
 async def test_incomplete_bot_is_skipped(mocker: MockerFixture) -> None:

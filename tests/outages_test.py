@@ -118,6 +118,20 @@ async def test_one_message_down_and_one_back(env: SimpleNamespace) -> None:
     assert await env.run(url) == []
 
 
+async def test_outage_saved_by_an_overlapping_run_is_not_repeated(env: SimpleNamespace, mocker: MockerFixture) -> None:
+    env.config['bots_to_check'] = [{'username': 'Dead'}]
+    env.bots = {'Dead': 'no response within 300 seconds'}
+    first_bot_checker = main.bot_checker
+
+    async def slow_bot_checker(config: dict) -> dict:
+        mocker.patch.object(main, 'bot_checker', first_bot_checker)
+        await main.run_checks()
+        return env.bots
+
+    mocker.patch.object(main, 'bot_checker', slow_bot_checker)
+    assert len(await env.run()) == 1
+
+
 async def test_offline_machine_blames_nobody(env: SimpleNamespace) -> None:
     url = await FakeServer(502).start()
     env.online = False

@@ -4,7 +4,7 @@ from time import monotonic
 from typing import Optional
 
 from pyrogram import Client, filters
-from pyrogram.errors import FloodWait, RPCError
+from pyrogram.errors import FloodWait, InternalServerError, PeerFlood, RPCError, ServiceUnavailable
 from pyrogram.handlers import MessageHandler
 from pyrogram.types import Message
 
@@ -13,19 +13,22 @@ from pyrogram.types import Message
 DEFAULT_BOT_TIMEOUT = 300
 
 config_map = {}
+# Problems of our account, of Telegram or of the connection, they say nothing about the bot
+NOT_BOT_ERRORS = (FloodWait, PeerFlood, InternalServerError, ServiceUnavailable, OSError, AsyncTimeoutError)
+
 # Reason of the failure for every bot that has not given the expected response yet
 waiting = {}
 
 async def check_welcome(_: Client, message: Message) -> None:
     username = (message.from_user.username or '').lower()
 
-    for bot in config_map['bots_to_check']:
-        if bot.get('username', '').lower() == username and bot['username'] in waiting:
-            if bot['expected_response'] in message.text:
-                del waiting[bot['username']]
-            else:
-                waiting[bot['username']] = 'it answered, but without the expected response'
-            return
+    for name in [name for name in waiting if name.lower() == username]:
+        expected_responses = [bot['expected_response'] for bot in config_map['bots_to_check']
+                              if bot.get('username') == name and 'expected_response' in bot]
+        if any(expected in message.text for expected in expected_responses):
+            del waiting[name]
+        else:
+            waiting[name] = 'it answered, but without the expected response'
 
 
 async def bot_checker(config: dict) -> dict[str, Optional[str]]:
@@ -73,15 +76,15 @@ async def main(app: Client) -> dict[str, Optional[str]]:
         try:
             await app.send_message(chat_id=name, text=bot['command'])
             results[name] = None
+        except NOT_BOT_ERRORS as e:
+            print(f'Could not check {name}: {type(e).__name__} {e}')
+            # The command may have been delivered and answered despite the error
+            if waiting.pop(name, None) is None:
+                results[name] = None
         except RPCError as e:
             print(f'There was a problem communicating with {name}:', e)
-            del waiting[name]
-            # FloodWait is a limit on our own account, it says nothing about the bot
-            if not isinstance(e, FloodWait):
-                results[name] = f'the command could not be sent, {type(e).__name__}'
-        except (OSError, AsyncTimeoutError) as e:
-            print(f'Could not send the command to {name}: {type(e).__name__}')
-            del waiting[name]
+            waiting.pop(name, None)
+            results[name] = f'the command could not be sent, {type(e).__name__}'
 
     deadline = monotonic() + timeout
     while waiting and monotonic() < deadline:
