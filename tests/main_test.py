@@ -1,25 +1,24 @@
 import pytest
 from pytest_mock import MockerFixture
-from unittest.mock import AsyncMock
 import src.main as main
 
 
 tests = [
     {
-        'func': main.check_ok,
-        'expected_res': True,
+        'func': main.check_get,
+        'expected_res': None,
         'arg': ('http://example.org/',),
         'is_async': True
     },
     {
-        'func': main.check_ok,
-        'expected_res': False,
+        'func': main.check_get,
+        'expected_res': 'HTTP status 404',
         'arg': ('https://github.com/IDontThinkThisPageWillEverExist',),
         'is_async': True
     },
     {
         'func': main.check_ping,
-        'expected_res': False,
+        'expected_res': 'no answer to ping',
         'arg': ('wrongurlpage.com',)
     }, 
     {
@@ -34,7 +33,7 @@ tests = [
     },
     {
         'func': main.check_ping,
-        'expected_res': True,
+        'expected_res': None,
         'arg': ('example.org',),
         'mock_obj': [main.subprocess],
         'mock_func': ['call'],
@@ -43,75 +42,30 @@ tests = [
     {
         'func': main.make_request_to_telegram,
         'expected_res': {"ok":False,"error_code":401,"description":"Unauthorized"},
-        'arg': ('http://example.com', 'get', '0'),
+        'arg': ('A message', '0'),
         'mock_obj': [main],
         'mock_func': ['get_token'],
         'mock_ret': ['123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11'],
         'is_async': True  
     },
     {
-        'func': main.handle_urls,
+        'func': main.check_service,
         'expected_res': None,
-        'arg': ('http://example.com', 'get'),
+        'arg': ('http://example.com', 'ping'),
         'mock_obj': [main],
-        'mock_func': ['run'],
-        'mock_ret': [AsyncMock(return_value=True)]
+        'mock_func': ['check_ping'],
+        'mock_ret': [None],
+        'is_async': True
     },
     {
-        'func': main.handle_urls,
-        'expected_res': None,
-        'arg': ('http://example.com', 'get'),
-        'mock_obj': [main, main],
-        'mock_func': ['run', 'handle_communication'],
-        'mock_ret': [AsyncMock(return_value=False), None]
+        'func': main.format_duration,
+        'expected_res': '1m',
+        'arg': (5,)
     },
     {
-        'func': main.handle_urls,
-        'expected_res': None,
-        'arg': ('http://example.com', 'ping'),
-        'mock_obj': [main, main],
-        'mock_func': ['obtain_hostname', 'check_ping'],
-        'mock_ret': ['example.com', True]
-    },
-    {
-        'func': main.handle_urls,
-        'expected_res': None,
-        'arg': ('http://example.com', 'ping'),
-        'mock_obj': [main, main, main],
-        'mock_func': ['obtain_hostname', 'check_ping', 'handle_communication'],
-        'mock_ret': ['example.com', False, None]
-    },
-    {
-        'func': main.handle_communication,
-        'expected_res': None,
-        'arg': ('http://example.com', 'get'),
-        'mock_obj': [main, main, main],
-        'mock_func': ['get_users', 'run', 'sleep'],
-        'mock_ret': [['12345678'], {"ok":False,"error_code":429,"description":"Unauthorized"}, None]
-    },
-    {
-        'func': main.handle_communication,
-        'expected_res': None,
-        'arg': ('http://example.com', 'get'),
-        'mock_obj': [main, main],
-        'mock_func': ['get_users', 'run'],
-        'mock_ret': [['12345678'], {"ok":True,"error_code":429,"description":"Fine"}]
-    },
-    {
-        'func': main.handle_communication,
-        'expected_res': None,
-        'arg': ('http://example.com', 'get'),
-        'mock_obj': [main, main],
-        'mock_func': ['get_users', 'run'],
-        'mock_ret': [[], None]
-    },
-    {
-        'func': main.main,
-        'expected_res': None,
-        'arg': tuple(),
-        'mock_obj': [main, main],
-        'mock_func': ['handle_urls', 'run'],
-        'mock_ret': [None, None]
+        'func': main.format_duration,
+        'expected_res': '1d 2h 5m',
+        'arg': (26 * 3600 + 300,)
     },
     {
         'func': main.get_token,
